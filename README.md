@@ -26,7 +26,7 @@ const VoiceCursor cursor =
 include(FetchContent)
 FetchContent_Declare(ym2612_eg
   GIT_REPOSITORY https://github.com/ulalume/ym2612_eg.git
-  GIT_TAG v0.10.0)
+  GIT_TAG v0.11.0)
 FetchContent_MakeAvailable(ym2612_eg)
 target_link_libraries(your_target PRIVATE ym2612_eg)
 ```
