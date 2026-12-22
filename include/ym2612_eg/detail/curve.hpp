@@ -75,8 +75,9 @@ namespace detail {
 // within kDecimationEpsilon attenuation units of the undecimated one.
 inline constexpr double kDecimationEpsilon = 0.9;
 // A pathological patch (SSG alternate with AR < 31 toggles every sample) can
-// raise an event on every single sample; cap what we record.  The key-off, a
-// park and the silence happen a handful of times and are recorded regardless.
+// raise an event on every single sample; cap what we record.  The first end of
+// the attack and of the decay, the key-off, a park and the silence are recorded
+// regardless.
 inline constexpr size_t kMaxMarkers = 4096;
 /// Vertex ceiling. An envelope that oscillates at the sample rate -- an SSG-EG
 /// alternate mode with AR < 31 -- has a genuine value on every sample, so
@@ -234,7 +235,10 @@ inline CurveResult sample_curve(const CurveRequest &request) {
       static_cast<size_t>(detail::kMeasuredLoopPeriods * ramps_per_period);
 
   const bool gate_forever = request.gate_ms < 0.0;
-  const double max_ms = request.max_ms > 0.0 ? request.max_ms : 0.0;
+  // Longer than any axis, and finite whatever the caller asked for.
+  constexpr double kLongestMs = 3600000.0;
+  const double max_ms =
+      request.max_ms > 0.0 ? std::min(request.max_ms, kLongestMs) : 0.0;
   const uint64_t max_samples =
       static_cast<uint64_t>(std::ceil(max_ms * fs / 1000.0));
   const uint64_t gate_sample =
@@ -303,6 +307,8 @@ inline CurveResult sample_curve(const CurveRequest &request) {
   // that was not unbounded ends on the sample the envelope moves on (or on the
   // gate, or the end of the axis), so nothing below could skip again.
   bool at_move = false;
+  bool attack_ended = false;
+  bool decay_ended = false;
   // is_static() as of the last change of state, so it is asked once a sample.
   bool resting = sim.is_static();
   for (uint64_t i = 0; i < max_samples; ++i) {
@@ -378,10 +384,14 @@ inline CurveResult sample_curve(const CurveRequest &request) {
 
     bool marked = false;
     if (ev != 0) {
-      if (ev & detail::kEvAttackEnd)
-        marked |= add_marker(ms, MarkerKind::AttackEnd);
-      if (ev & detail::kEvDecayEnd)
-        marked |= add_marker(ms, MarkerKind::DecayEnd);
+      if (ev & detail::kEvAttackEnd) {
+        marked |= add_marker(ms, MarkerKind::AttackEnd, !attack_ended);
+        attack_ended = true;
+      }
+      if (ev & detail::kEvDecayEnd) {
+        marked |= add_marker(ms, MarkerKind::DecayEnd, !decay_ended);
+        decay_ended = true;
+      }
       if (ev & detail::kEvSsgFold) {
         marked |= add_marker(ms, MarkerKind::SsgFold);
         fold_samples.push_back(i);

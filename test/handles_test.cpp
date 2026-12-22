@@ -892,6 +892,23 @@ void test_the_release_dot_stands_beside_the_others() {
   CHECK(clear.items[kReleaseHandle].pos.x == 130.0f);
 }
 
+// The end of a short held ramp is as high as its peak, with the knee between
+// them lower down.
+void test_the_sustain_dot_clears_the_attack_dot() {
+  OperatorParams op = adsr(31, 20, 8, 20, 2, 0);
+  op.ssg = 0x0B;
+  const EnvelopeCurve curve = curve_of(op);
+  HandleMetrics apart;
+  apart.gap = 2.0f;
+  const EnvelopeHandles handles =
+      handle_layout(curve, plot_over(curve), apart);
+  CHECK(handles.items[kAttackHandle].shown);
+  CHECK(handles.items[kSustainHandle].shown);
+  CHECK(distance(handles.items[kAttackHandle],
+                 handles.items[kSustainHandle]) >=
+        apart.radius * 2.0f + apart.gap - 0.02f);
+}
+
 void test_a_gap_moves_only_where_the_dots_are_drawn() {
   // Dots this size crowd one another on a graph this small.
   HandleMetrics wide;
@@ -993,6 +1010,7 @@ int main() {
   RUN_TEST(test_crowded_dots_keep_their_order_a_gap_apart);
   RUN_TEST(test_crowded_dots_at_the_right_edge_are_pushed_back);
   RUN_TEST(test_the_release_dot_stands_beside_the_others);
+  RUN_TEST(test_the_sustain_dot_clears_the_attack_dot);
   RUN_TEST(test_a_gap_moves_only_where_the_dots_are_drawn);
 
   return testing::summary();

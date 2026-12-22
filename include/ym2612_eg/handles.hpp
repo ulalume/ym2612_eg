@@ -301,13 +301,16 @@ inline void spread_handles(EnvelopeHandles &handles) {
     }
   }
   for (std::size_t k = 1; k < count; ++k) {
-    chain[k]->pos.x = std::max(
-        chain[k]->pos.x, chain[k - 1]->pos.x + apart(*chain[k], *chain[k - 1]));
+    for (std::size_t j = 0; j < k; ++j) {
+      chain[k]->pos.x = std::max(
+          chain[k]->pos.x, chain[j]->pos.x + apart(*chain[k], *chain[j]));
+    }
   }
   for (std::size_t k = count; k-- > 0;) {
-    const float limit =
-        k + 1 < count ? chain[k + 1]->pos.x - apart(*chain[k], *chain[k + 1])
-                      : right;
+    float limit = right;
+    for (std::size_t j = k + 1; j < count; ++j) {
+      limit = std::min(limit, chain[j]->pos.x - apart(*chain[k], *chain[j]));
+    }
     chain[k]->pos.x = std::max(std::min(chain[k]->pos.x, limit), left);
   }
 

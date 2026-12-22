@@ -432,7 +432,7 @@ void test_the_named_levels_mask_tl_as_the_curve_does() {
   CHECK(wide.peak_out == 20 * 8);
 }
 
-/// A cursor wraps between the folds past the attack.
+/// A cursor wraps on the folds past the attack, not on the key-on's.
 void test_a_cursor_wraps_on_the_folds_of_the_ramps() {
   OperatorParams op;
   op.ar = 15;
@@ -445,8 +445,71 @@ void test_a_cursor_wraps_on_the_folds_of_the_ramps() {
   CHECK(!curve.ssg_folds.empty());
   CHECK(curve.ssg_folds.front() < curve.attack_end_ms);
   const double wrapped = wrapped_into_loop_ms(curve, 1999.0, curve.span_ms);
-  CHECK(wrapped > curve.attack_end_ms);
+  CHECK(wrapped > curve.ssg_folds.front() + 1.0);
   CHECK(wrapped <= curve.span_ms);
+}
+
+/// A held loop's cursor stands where the trace is at the level sounding, in
+/// both halves of an alternating loop.
+void test_a_loop_cursor_stands_at_the_level_sounding() {
+  for (const int type : {0, 2, 4, 6}) {
+    for (const double widths : {1.0, 1.5, 3.0}) {
+      const OperatorParams op = ssg_patch(type, 31, 12, 15, 0, 7, 0);
+      const double span =
+          widths * build_envelope_curve(op, kMiddleC).span_ms;
+      const EnvelopeCurve curve = build_envelope_curve(op, kMiddleC, span);
+      EgSimulator sim(op, kMiddleC);
+      sim.key_on();
+      double error = 0.0;
+      int samples = 0;
+      while (sim.time_ms() < span * 4.0) {
+        sim.step(97);
+        const double x =
+            cursor_for_voice(curve, sim.time_ms(), -1.0, span).ms;
+        error += std::fabs(curve_out_at_ms(curve.held, x) - sim.output());
+        ++samples;
+      }
+      CHECK(error / samples < 12.0);
+    }
+  }
+}
+
+/// A loop too slow for the simulated part to hold three folds still wraps: held
+/// for long, its cursor stays on the graph.
+void test_a_slow_loop_keeps_its_cursor_on_the_graph() {
+  for (const int type : {0, 2, 4, 6}) {
+    for (const int sr : {3, 4}) {
+      const EnvelopeCurve curve =
+          build_envelope_curve(ssg_patch(type, 31, 21, 4, sr, 0, 0), kMiddleC);
+      CHECK(curve.span_ms > 3000.0);
+      for (double ms = 0.0; ms < 90000.0; ms += 1234.5) {
+        CHECK(cursor_for_voice(curve, ms, -1.0, curve.span_ms).ms <=
+              curve.span_ms);
+      }
+    }
+  }
+}
+
+/// A slow attack into an alternating loop inverts more often than the markers
+/// hold, and the ends of the attack and the decay are still known.
+void test_a_long_band_keeps_the_ends_of_the_phases() {
+  for (const int type : {2, 6}) {
+    for (const int ar : {1, 6, 12, 20}) {
+      const EnvelopeCurve curve =
+          build_envelope_curve(ssg_patch(type, ar, 15, 2, 10, 7, 0), kMiddleC);
+      CHECK(curve.attack_end_ms > 0.0);
+      CHECK(curve.decay_end_ms > curve.attack_end_ms);
+    }
+  }
+}
+
+/// An axis that is not a width a graph can have still ends.
+void test_an_endless_axis_is_cut() {
+  for (const double axis : {std::numeric_limits<double>::infinity(), 1e300}) {
+    const EnvelopeCurve curve =
+        build_envelope_curve(ssg_patch(0, 31, 5, 15, 0, 7, 0), kC0, axis);
+    CHECK(!curve.held.points.empty());
+  }
 }
 
 /// The named levels stand on the trace in every mode.
@@ -1611,6 +1674,24 @@ void test_a_parked_cursor_stays_where_the_envelope_stopped() {
   }
   CHECK(cursor_for_voice(curve, 60000.0, -1.0, curve.span_ms).silent_for_ms ==
         0.0);
+}
+
+/// The held cursor of a mode that holds rests on the axis at the end of its
+/// ramp.
+void test_a_held_ramp_rests_on_the_axis() {
+  for (const int ssg : {0x09, 0x0B, 0x0D, 0x0F}) {
+    for (int dr = 8; dr < 32; dr += 3) {
+      for (int sr = 6; sr < 32; sr += 5) {
+        for (int sl = 0; sl < 16; sl += 3) {
+          OperatorParams op = adsr(31, dr, sl, sr, 7, 0);
+          op.ssg = static_cast<uint8_t>(ssg);
+          const EnvelopeCurve curve = build_envelope_curve(op, kMiddleC);
+          CHECK(cursor_for_voice(curve, 60000.0, -1.0, curve.span_ms).ms <=
+                curve.span_ms);
+        }
+      }
+    }
+  }
 }
 
 /// Pins that a release starting from level L agrees with the drawn
@@ -3052,6 +3133,10 @@ int main() {
   RUN_TEST(test_a_wide_loop_keeps_every_fold);
   RUN_TEST(test_the_named_levels_mask_tl_as_the_curve_does);
   RUN_TEST(test_a_cursor_wraps_on_the_folds_of_the_ramps);
+  RUN_TEST(test_a_loop_cursor_stands_at_the_level_sounding);
+  RUN_TEST(test_a_slow_loop_keeps_its_cursor_on_the_graph);
+  RUN_TEST(test_a_long_band_keeps_the_ends_of_the_phases);
+  RUN_TEST(test_an_endless_axis_is_cut);
   RUN_TEST(test_the_named_levels_stand_on_the_trace);
   RUN_TEST(test_an_ssg_ramp_with_no_sustain_ignores_the_sustain_rate);
   RUN_TEST(test_a_slow_attack_ssg_loop_reports_a_musical_rate);
@@ -3102,6 +3187,7 @@ int main() {
   RUN_TEST(test_the_cursor_is_where_the_elapsed_time_says);
   RUN_TEST(test_a_cursor_still_moving_leaves_the_graph);
   RUN_TEST(test_a_parked_cursor_stays_where_the_envelope_stopped);
+  RUN_TEST(test_a_held_ramp_rests_on_the_axis);
   RUN_TEST(test_the_release_entry_point_matches_a_real_release);
   RUN_TEST(test_the_cursor_carries_on_into_the_release);
   RUN_TEST(test_a_release_picks_up_at_the_level_that_was_sounding);

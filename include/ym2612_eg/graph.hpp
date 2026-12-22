@@ -253,8 +253,10 @@ struct EnvelopeCurve {
   /// An attack that starts above the fold level folds at key-on as well.
   std::vector<float> ssg_folds;
 
-  bool ssg = false;      ///< SSG-EG is on
-  bool mirrored = false; ///< the first ramp is drawn upside down
+  bool ssg = false;        ///< SSG-EG is on
+  bool loops = false;      ///< the ramp repeats for as long as the key is held
+  bool alternates = false; ///< an SSG-EG loop inverts on every fold
+  bool mirrored = false;   ///< the first ramp is drawn upside down
   /// The attack's length.
   double attack_ms = 0.0;
   /// Where the first ramp ends: ms, negative if it never does, and level.
@@ -359,6 +361,12 @@ inline EnvelopeCurve build_envelope_curve(const OperatorParams &op,
   } else {
     out.span_ms =
         std::max(std::max(out.held_ms, out.release_content_ms), kMinSpanMs);
+    if (ssg_enabled(op) && first_ramp_of_op.end_ms >= 0.0) {
+      // A mode that holds comes to rest within two samples of its ramp.
+      const double rest_ms = first_ramp_of_op.end_ms +
+                             2000.0 / sample_rate_hz(kNtscClockHz);
+      out.span_ms = std::max(out.span_ms, std::min(rest_ms, kMaxSpanMs));
+    }
   }
 
   // 4. The held trace, simulated across the WHOLE axis rather than only as far
@@ -409,6 +417,8 @@ inline EnvelopeCurve build_envelope_curve(const OperatorParams &op,
   }
 
   out.ssg = ssg;
+  out.loops = loops;
+  out.alternates = ssg_loops(op) && ssg_ramps_per_period(op) == 2;
   out.mirrored = first_ramp_of_op.mirrored;
   out.attack_ms = phase_durations(op, pitch).attack_ms;
 
@@ -695,8 +705,7 @@ struct VoiceCursor {
 /// before it is the attack the loop only performs once.
 inline double wrapped_into_loop_ms(const EnvelopeCurve &curve, double elapsed_ms,
                                    double axis_span_ms) {
-  if (!(curve.held.loop_hz > 0.0) || !(axis_span_ms > 0.0) ||
-      curve.ssg_folds.empty()) {
+  if (!curve.loops || !(axis_span_ms > 0.0) || curve.ssg_folds.empty()) {
     return elapsed_ms;
   }
   // A fold before the attack ends belongs to the key-on.
@@ -710,14 +719,25 @@ inline double wrapped_into_loop_ms(const EnvelopeCurve &curve, double elapsed_ms
   if (past_edge == first) {
     return elapsed_ms; // not even the first fold is on the axis
   }
-  const double first_fold = *first;
-  const double last_fold = *(past_edge - 1);
-  // Two folds bound at least one whole period; one bounds none.
-  const double window = last_fold - first_fold;
-  if (!(window > 0.0) || elapsed_ms <= last_fold) {
+  const std::ptrdiff_t ramps = past_edge - first - 1;
+  if (ramps < 1) {
     return elapsed_ms;
   }
-  return first_fold + std::fmod(elapsed_ms - first_fold, window);
+  // A period is one ramp, or two where the loop alternates.
+  const std::ptrdiff_t whole = curve.alternates ? ramps / 2 * 2 : ramps;
+  const double first_fold = *first;
+  const double last_fold = first[whole > 0 ? whole : 1];
+  if (elapsed_ms <= last_fold) {
+    return elapsed_ms;
+  }
+  if (whole > 0) {
+    return first_fold + std::fmod(elapsed_ms - first_fold, last_fold - first_fold);
+  }
+  // With one ramp between folds on the axis, the other half of the period is
+  // the ramp before the first fold.
+  const double period = 2.0 * (last_fold - first_fold);
+  const double into = std::fmod(elapsed_ms - first_fold, period);
+  return first_fold + (into <= last_fold - first_fold ? into : into - period);
 }
 
 /// The cursor for one voice, given how long ago its key went down and (if it
