@@ -1,72 +1,65 @@
-// Timing for sample_curve() on a 10 second span.
+// Times building a curve, and what a frame does with one that is built: six
+// cursors, a path and the handles.
 
-#include "ym2612_eg/ym2612_eg.hpp"
+#include <ym2612_eg/handles.hpp>
+#include <ym2612_eg/ym2612_eg.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <vector>
 
 using namespace ym2612_eg;
+using namespace ym2612_eg::graph;
 
 namespace {
 
-double run(const char *name, const CurveRequest &req, int iterations) {
-  CurveResult r;
-  const auto t0 = std::chrono::steady_clock::now();
-  for (int i = 0; i < iterations; ++i)
-    r = sample_curve(req);
-  const auto t1 = std::chrono::steady_clock::now();
-  const double ms =
-      std::chrono::duration<double, std::milli>(t1 - t0).count() / iterations;
-  std::printf("%-28s %8.3f ms   points=%-7zu markers=%-5zu span=%.1f ms "
-              "loop=%.2f Hz\n",
-              name, ms, r.points.size(), r.markers.size(),
-              r.points.empty() ? 0.0 : static_cast<double>(r.points.back().ms),
-              r.loop_hz);
-  return ms;
+/// The fastest of `runs` calls, in microseconds.
+template <typename Work> double best_us(int runs, const Work &work) {
+  double best = 1e12;
+  for (int i = 0; i < runs; ++i) {
+    const auto start = std::chrono::steady_clock::now();
+    work();
+    const std::chrono::duration<double, std::micro> took =
+        std::chrono::steady_clock::now() - start;
+    best = std::min(best, took.count());
+  }
+  return best;
 }
 
 } // namespace
 
 int main() {
-  // 10 s of SSG looping: gate == max keeps the operator keyed on for the whole
-  // span, so the five-loop early-out never fires.
-  CurveRequest ssg;
-  ssg.op = OperatorParams{31, 15, 0, 15, 15, 0, 0, 0x08};
-  ssg.pitch = NotePitch{644, 0};
-  ssg.gate_ms = 10000.0;
-  ssg.max_ms = 10000.0;
-  run("10 s SSG loop (6.5 Hz)", ssg, 10);
-
-  CurveRequest fast = ssg;
-  fast.op.dr = 24; // 139 Hz loop
-  run("10 s SSG loop (139 Hz)", fast, 10);
-
-  CurveRequest plain;
-  plain.op = OperatorParams{31, 10, 1, 7, 2, 0, 0, 0};
-  plain.pitch = NotePitch{644, 4};
-  plain.gate_ms = 10000.0;
-  plain.max_ms = 10000.0;
-  run("10 s plain ADSR", plain, 10);
-
-  // The alternate fold squares the output at the sample rate with a stalled
-  // attack behind it, so the whole axis is one band.
-  CurveRequest band2;
-  band2.op = OperatorParams{0, 0, 0, 15, 0, 0, 0, 0x0A};
-  band2.pitch = NotePitch{644, 0};
-  band2.gate_ms = 10000.0;
-  band2.max_ms = 10000.0;
-  run("10 s SSG band (type 2)", band2, 10);
-
-  CurveRequest band6 = band2;
-  band6.op = OperatorParams{0, 20, 14, 15, 0, 0, 0, 0x0E};
-  run("10 s SSG band (type 6)", band6, 10);
-
-  CurveRequest held;
-  held.op = OperatorParams{31, 15, 0, 15, 15, 0, 0, 0x08};
-  held.pitch = NotePitch{644, 0};
-  held.gate_ms = -1.0;
-  held.max_ms = 10000.0;
-  run("held SSG (5 loop early-out)", held, 10);
-  return 0;
+  const struct {
+    const char *name;
+    OperatorParams op;
+    double axis_ms;
+  } rows[] = {
+      {"plain", {31, 10, 5, 7, 2, 0, 0, 0}, 0},
+      {"slow attack", {8, 10, 5, 7, 2, 0, 0, 0}, 0},
+      {"loop", {31, 15, 10, 7, 4, 0, 0, 8}, 0},
+      {"loop, widest axis", {31, 15, 10, 7, 4, 0, 0, 8}, kMaxSpanMs},
+      {"fast loop, widest axis", {31, 28, 28, 7, 4, 0, 0, 8}, kMaxSpanMs},
+      {"alternating, slow attack", {8, 20, 14, 7, 4, 0, 0, 10}, 0},
+      {"the key-on decides", {31, 28, 0, 7, 4, 0, 0, 9}, 0},
+  };
+  const NotePitch pitch = NotePitch::from_midi(60);
+  std::printf("%-26s %10s %10s %8s\n", "us", "build", "frame", "points");
+  for (const auto &row : rows) {
+    EnvelopeCurve curve;
+    const double build = best_us(
+        20, [&] { curve = build_envelope_curve(row.op, pitch, row.axis_ms); });
+    std::vector<TraceVertex> path;
+    double sum = 0.0;
+    const double frame = best_us(200, [&] {
+      for (int voice = 0; voice < 6; ++voice) {
+        sum += cursor_for_voice(curve, 100.0 * voice, -1.0, curve.span_ms).ms;
+      }
+      build_trace_path(path, curve.held, curve.held_tail_slope, curve.span_ms);
+      const PlotArea plot{{0, 0}, {400, 100}, curve.span_ms};
+      sum += handle_layout(curve, plot, {}).items[0].at_ms;
+    });
+    std::printf("%-26s %10.1f %10.2f %8zu%s\n", row.name, build, frame,
+                curve.held.points.size(), sum < 0.0 ? "!" : "");
+  }
 }

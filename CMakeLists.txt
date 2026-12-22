@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(ym2612_eg VERSION 0.10.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # --- Options ---
 option(YM2612_EG_BUILD_TESTS "Build tests" OFF)
-option(YM2612_EG_BUILD_BENCH "Build the sample_curve benchmark" OFF)
+option(YM2612_EG_BUILD_BENCH "Build the curve benchmark" OFF)
 # The generator links Nuked-OPN2 (LGPL 2.1); the library and its tests never do.
 option(YM2612_EG_BUILD_GOLDEN_GEN "Build the Nuked-OPN2 golden-vector generator" OFF)
 
@@ -20,35 +20,42 @@ target_include_directories(ym2612_eg INTERFACE
   $<INSTALL_INTERFACE:include>
 )
 
-target_compile_features(ym2612_eg INTERFACE cxx_std_17)
+target_compile_features(ym2612_eg INTERFACE cxx_std_20)
 
 # --- Tests ---
 if(YM2612_EG_BUILD_TESTS)
   enable_testing()
+  include(FetchContent)
 
-  foreach(_t eg_test ssg_test curve_test timing_test graph_test handles_test)
-    add_executable(ym2612_eg_${_t} test/${_t}.cpp)
-    target_link_libraries(ym2612_eg_${_t} PRIVATE ym2612_eg)
-    target_include_directories(ym2612_eg_${_t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
-    add_test(NAME ${_t} COMMAND ym2612_eg_${_t})
-  endforeach()
+  set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(doctest
+    GIT_REPOSITORY https://github.com/doctest/doctest.git
+    GIT_TAG v2.5.3
+    GIT_SHALLOW ON)
+  FetchContent_Declare(nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.12.0
+    GIT_SHALLOW ON)
+  FetchContent_MakeAvailable(doctest nlohmann_json)
 
-  # Golden vectors: committed JSON recorded from Nuked-OPN2 by
-  # tools/golden_gen.  This target only reads that data -- no Nuked here.
-  add_executable(ym2612_eg_golden_test test/golden_test.cpp)
-  target_link_libraries(ym2612_eg_golden_test PRIVATE ym2612_eg)
-  target_include_directories(ym2612_eg_golden_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
-
-  file(GLOB _golden_vectors RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/golden
-       ${CMAKE_CURRENT_SOURCE_DIR}/golden/*.json)
-  if(NOT _golden_vectors)
-    message(FATAL_ERROR "golden/*.json is empty; regenerate with -DYM2612_EG_BUILD_GOLDEN_GEN=ON")
+  add_executable(ym2612_eg_tests
+    test/main.cpp
+    test/golden_test.cpp
+    test/simulator_test.cpp
+    test/trace_test.cpp
+    test/graph_test.cpp
+    test/voice_test.cpp
+    test/cache_test.cpp
+    test/handles_test.cpp)
+  target_link_libraries(ym2612_eg_tests
+    PRIVATE ym2612_eg doctest::doctest nlohmann_json::nlohmann_json)
+  target_compile_definitions(ym2612_eg_tests
+    PRIVATE GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+  if(NOT MSVC)
+    target_compile_options(ym2612_eg_tests
+      PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
   endif()
-  foreach(_v ${_golden_vectors})
-    get_filename_component(_name ${_v} NAME_WE)
-    add_test(NAME golden_${_name}
-             COMMAND ym2612_eg_golden_test ${CMAKE_CURRENT_SOURCE_DIR}/golden/${_v})
-  endforeach()
+  add_test(NAME ym2612_eg_tests COMMAND ym2612_eg_tests)
 endif()
 
 # --- Golden-vector generator (links Nuked-OPN2, LGPL 2.1) ---
