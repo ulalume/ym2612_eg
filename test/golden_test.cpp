@@ -1,168 +1,79 @@
-// Replays a golden/*.json vector recorded by tools/golden_gen and requires
-// attenuation(), output() and phase() to equal the recorded level, output and
-// state at every sample. Usage: ym2612_eg_golden_test <path-to-vector.json>
+// Replays golden/*.json, recorded by tools/golden_gen, sample by sample.
 
-#include <ym2612_eg/ym2612_eg.hpp>
-
-#include "check.hpp"
 #include "golden_common.hpp"
-#include "json_lite.hpp"
+#include "test.hpp"
 
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
-using namespace ym2612_eg;
-using namespace ym2612_eg::golden;
+using namespace test;
 
 namespace {
 
-// Expand a flat [sample, value, ...] change list into a per-sample array.
-std::vector<int> expand(const std::vector<double> &changes, int samples) {
-  std::vector<int> out(static_cast<size_t>(samples), 0);
-  if (changes.empty())
-    return out;
-  CHECK_EQ(changes.size() % 2, 0u);
-  size_t k = 0;
-  int value = 0;
-  for (int i = 0; i < samples; ++i) {
-    while (k + 1 < changes.size() && static_cast<int>(changes[k]) == i) {
-      value = static_cast<int>(changes[k + 1]);
-      k += 2;
-    }
-    out[static_cast<size_t>(i)] = value;
+/// A list of [sample, value, ...] changes as a value for every sample.
+std::vector<int> expand(const std::vector<int> &changes, std::size_t samples) {
+  std::vector<int> values(samples, 0);
+  for (std::size_t k = 0; k + 1 < changes.size(); k += 2) {
+    std::fill(values.begin() + changes[k], values.end(), changes[k + 1]);
   }
-  CHECK_EQ(k, changes.size());
-  return out;
+  return values;
 }
 
-std::string g_file;
-int g_cases = 0;
+void replay(const nlohmann::json &recorded) {
+  const auto reg = [&](const char *name) {
+    return recorded.at(name).get<uint8_t>();
+  };
+  const auto trace = [&](const char *name) {
+    return expand(recorded.at(name), recorded.at("samples"));
+  };
+  const OperatorParams op{reg("ar"), reg("dr"), reg("sr"), reg("rr"),
+                          reg("sl"), reg("tl"), reg("ks"), reg("ssg")};
+  const std::vector<int> level = trace("level");
+  const std::vector<int> state = trace("state");
+  const std::vector<int> gate = trace("gate");
+  // `out` is left out where it is the level itself.
+  const std::vector<int> output =
+      recorded.contains("out") ? trace("out") : level;
 
-void run_case(const jsonlite::Value &c) {
-  const std::string name = c.str("name");
-  OperatorParams op;
-  op.ar = static_cast<uint8_t>(c.integer("ar"));
-  op.dr = static_cast<uint8_t>(c.integer("dr"));
-  op.sr = static_cast<uint8_t>(c.integer("sr"));
-  op.rr = static_cast<uint8_t>(c.integer("rr"));
-  op.sl = static_cast<uint8_t>(c.integer("sl"));
-  op.tl = static_cast<uint8_t>(c.integer("tl"));
-  op.ks = static_cast<uint8_t>(c.integer("ks"));
-  op.ssg = static_cast<uint8_t>(c.integer("ssg"));
-  const NotePitch pitch{static_cast<uint16_t>(c.integer("fnum")),
-                        static_cast<uint8_t>(c.integer("block"))};
-
-  const int samples = static_cast<int>(c.integer("samples"));
-  const int counter_phase = static_cast<int>(c.integer("counter_phase"));
-
-  EgSimulator eg(op, pitch);
-
-  const std::vector<int> level = expand(c.nums("level"), samples);
-  const std::vector<int> state = expand(c.nums("state"), samples);
-  // out is recorded only when it differs from level; and it is only meaningful
-  // at all when nothing can flip the SSG inversion mid-trace (see
-  // golden_common.hpp).
-  const bool check_out = output_comparable(op);
-  const std::vector<int> out =
-      c.find("out") ? expand(c.nums("out"), samples) : level;
-  const std::vector<double> &gate = c.nums("gate");
-
-  eg.reset(static_cast<uint16_t>(counter_phase));
-
-  int bad_level = 0, bad_state = 0, bad_out = 0;
-  int first_bad = -1;
-  size_t g = 0;
-  for (int i = 0; i < samples; ++i) {
-    while (g + 1 < gate.size() && static_cast<int>(gate[g]) == i) {
-      if (gate[g + 1] != 0)
-        eg.key_on();
-      else
-        eg.key_off();
-      g += 2;
-    }
-    eg.step();
-
-    if (eg.attenuation() != level[static_cast<size_t>(i)]) {
-      if (first_bad < 0)
-        first_bad = i;
-      ++bad_level;
-    }
-    // Nuked's eg_out for the last sample would need one more sample of trace,
-    // so the generator stops the output list one sample short.
-    if (check_out && i + kOutputLagSamples < samples &&
-        eg.output() != out[static_cast<size_t>(i)]) {
-      if (first_bad < 0)
-        first_bad = i;
-      ++bad_out;
-    }
-    if (static_cast<int>(eg.phase()) != state[static_cast<size_t>(i)]) {
-      if (first_bad < 0)
-        first_bad = i;
-      ++bad_state;
+  EgSimulator sim(op, {recorded.at("fnum"), recorded.at("block")});
+  sim.reset(recorded.at("counter_phase"));
+  for (std::size_t i = 0; i < level.size(); ++i) {
+    gate[i] != 0 ? sim.key_on() : sim.key_off();
+    sim.step();
+    const bool heard = golden::output_comparable(op) &&
+                       i + golden::kOutputLagSamples < level.size();
+    if (sim.attenuation() != level[i] ||
+        static_cast<int>(sim.phase()) != state[i] ||
+        (heard && sim.output() != output[i])) {
+      FAIL("sample " << i << ": " << sim.attenuation() << " for " << level[i]
+                     << ", state " << static_cast<int>(sim.phase()) << " for "
+                     << state[i] << ", output " << sim.output() << " for "
+                     << output[i]);
     }
   }
-  CHECK_EQ(gate.size(), g);
-
-  ++testing::g_checks;
-  if (bad_level || bad_state || bad_out) {
-    const size_t i = static_cast<size_t>(first_bad);
-    EgSimulator probe(op, pitch);
-    testing::fail(
-        __FILE__, __LINE__,
-        g_file + " / " + name + ": " + std::to_string(bad_level) +
-            " level, " + std::to_string(bad_out) + " output and " +
-            std::to_string(bad_state) + " state mismatches over " +
-            std::to_string(samples) + " samples; first at sample " +
-            std::to_string(first_bad) + " (Nuked level " +
-            std::to_string(level[i]) + ", state " + std::to_string(state[i]) +
-            "); rates " + std::to_string(probe.rate_of(EgPhase::Attack)) + "/" +
-            std::to_string(probe.rate_of(EgPhase::Decay)) + "/" +
-            std::to_string(probe.rate_of(EgPhase::Sustain)) + "/" +
-            std::to_string(probe.rate_of(EgPhase::Release)));
-  }
-  ++g_cases;
 }
 
 } // namespace
 
-int main(int argc, char **argv) {
-  if (argc != 2) {
-    std::cerr << "usage: " << argv[0] << " <vector.json>\n";
-    return 2;
+TEST_CASE("the simulator is the chip, sample by sample") {
+  int cases = 0;
+  for (const auto &file : std::filesystem::directory_iterator(GOLDEN_DIR)) {
+    if (file.path().extension() != ".json") {
+      continue;
+    }
+    const auto recorded = nlohmann::json::parse(std::ifstream(file.path()));
+    CAPTURE(file.path().filename().string());
+    CHECK(recorded.at("source") ==
+          std::string("Nuked-OPN2 ym3438.c @ ") + golden::kNukedCommit);
+    for (const auto &one : recorded.at("cases")) {
+      CAPTURE(one.at("name").get<std::string>());
+      replay(one);
+      ++cases;
+    }
   }
-  g_file = argv[1];
-  const size_t slash = g_file.find_last_of('/');
-  const std::string base =
-      slash == std::string::npos ? g_file : g_file.substr(slash + 1);
-
-  const jsonlite::Value root = jsonlite::parse_file(g_file);
-  const std::string expected_source =
-      "Nuked-OPN2 ym3438.c @ " + std::string(kNukedCommit);
-  if (root.str("source") != expected_source) {
-    std::cerr << g_file << ": recorded from \"" << root.str("source")
-              << "\" but golden_common.hpp pins \"" << expected_source
-              << "\"\n";
-    return 1;
-  }
-
-  const jsonlite::Value &cases = root.at("cases");
-  if (cases.type != jsonlite::Value::Type::Array || cases.array.empty()) {
-    std::cerr << g_file << ": no cases\n";
-    return 1;
-  }
-
-  ++testing::g_tests;
-  testing::g_current_ok = true;
-  std::cout << "  " << base << " (" << cases.array.size() << " cases) ... "
-            << std::flush;
-  for (const jsonlite::Value &c : cases.array)
-    run_case(c);
-  if (testing::g_current_ok) {
-    std::cout << "ok\n";
-  } else {
-    ++testing::g_failed_tests;
-    std::cout << "\n  " << base << " FAILED\n";
-  }
-
-  return testing::summary();
+  CHECK(cases == 190);
 }
