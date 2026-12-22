@@ -1,27 +1,23 @@
 # ym2612_eg
 
 Sample-accurate YM2612 (OPN2) envelope generator for drawing envelopes.
-Header-only C++17, no dependencies. Not an audio emulator.
+Header-only C++20, no dependencies. Not an audio emulator.
 
 ## Usage
 
 ```cpp
 #include <ym2612_eg/ym2612_eg.hpp>
 using namespace ym2612_eg;
-
-CurveRequest req;
-req.op = OperatorParams{31, 10, 5, 7, 2, 0, 0, 0}; // AR DR SR RR SL TL KS SSG
-req.pitch = NotePitch{644, 5};                     // F-num, block
-req.gate_ms = 500.0;                               // < 0: never released
-req.max_ms = 2000.0;
-const CurveResult curve = sample_curve(req);       // points, markers, warnings
-
-const PhaseDurations d = phase_durations(req.op, req.pitch);
-const double loop_ms = ssg_loop_period_ms(req.op, req.pitch);
-
 using namespace ym2612_eg::graph;
-const EnvelopeCurve c = build_envelope_curve(req.op, req.pitch);
-const VoiceCursor v = cursor_for_voice(c, since_key_on_ms, since_key_off_ms, c.span_ms);
+
+const OperatorParams op{.ar = 31, .dr = 10, .sr = 5, .rr = 7, .sl = 2};
+const EnvelopeCurve curve = build_envelope_curve(op, NotePitch::from_midi(60));
+
+std::vector<TraceVertex> path; // ms across, attenuation down
+build_trace_path(path, curve.held, curve.held_tail_slope, curve.span_ms);
+
+const VoiceCursor cursor =
+    cursor_for_voice(curve, since_key_on_ms, since_key_off_ms, curve.span_ms);
 ```
 
 ## CMake
